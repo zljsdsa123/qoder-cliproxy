@@ -1,0 +1,9 @@
+*.dylib
+*.so
+*.dll
+*.h
+.DS_Store
+.idea/
+__pycache__/
+auths/
+*.auth.json
