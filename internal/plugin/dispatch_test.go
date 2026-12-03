@@ -132,7 +132,8 @@ func TestAuthParseAcceptsQoderCredential(t *testing.T) {
 	if !response.Handled {
 		t.Fatal("a valid Qoder credential must be handled")
 	}
-	if response.Auth.ID != "qoder-u1" || response.Auth.FileName != "qoder-u1.json" || response.Auth.Label != "Nick" {
+	// ID stays uid-based (stable across re-logins); FileName follows the label.
+	if response.Auth.ID != "qoder-u1" || response.Auth.FileName != "qoder-Nick.json" || response.Auth.Label != "Nick" {
 		t.Fatalf("auth = %+v", response.Auth)
 	}
 	if response.Auth.Metadata["access_token"] != "a" {

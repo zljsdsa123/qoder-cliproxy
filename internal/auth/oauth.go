@@ -261,10 +261,16 @@ func RefreshAuth(raw []byte) ([]byte, error) {
 	return wire.OKEnvelope(pluginapi.AuthRefreshResponse{Auth: ToAuthData(cred), NextRefreshAfter: time.Unix(cred.ExpiresAt-3600, 0).UTC()})
 }
 
+// ToAuthData converts a credential into the AuthData the host persists.
+//
+// ID stays keyed on the uid: it must be stable across re-logins so the host
+// updates the existing record instead of creating a duplicate. FileName follows
+// the account label (normally the email) so the auth directory is readable;
+// qoder.AuthFileName owns that rule and the fallbacks.
 func ToAuthData(cred *qoder.Credential) pluginapi.AuthData {
 	storage, _ := json.Marshal(cred)
 	id := qoder.ProviderName + "-" + cred.UID
-	return pluginapi.AuthData{Provider: qoder.ProviderName, ID: id, FileName: "qoder-" + cred.UID + ".json", Label: cred.Name, StorageJSON: storage, Metadata: map[string]any{"type": qoder.ProviderName, "access_token": cred.AccessToken, "refresh_token": cred.RefreshToken, "expires_at": cred.ExpiresAt, "refresh_interval_seconds": 3600}}
+	return pluginapi.AuthData{Provider: qoder.ProviderName, ID: id, FileName: qoder.AuthFileName(cred), Label: cred.Name, StorageJSON: storage, Metadata: map[string]any{"type": qoder.ProviderName, "access_token": cred.AccessToken, "refresh_token": cred.RefreshToken, "expires_at": cred.ExpiresAt, "refresh_interval_seconds": 3600}}
 }
 
 func localMachineID() (string, error) {

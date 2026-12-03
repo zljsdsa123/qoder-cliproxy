@@ -17,7 +17,9 @@ func TestToAuthDataPublishesRefreshContract(t *testing.T) {
 		AccessToken: "at", RefreshToken: "rt", UID: "u1", Name: "Nick", ExpiresAt: 1893456000,
 	}
 	data := ToAuthData(cred)
-	if data.Provider != "qoder" || data.ID != "qoder-u1" || data.FileName != "qoder-u1.json" || data.Label != "Nick" {
+	// ID is uid-based so re-logins update the same record; FileName follows the
+	// account label so the auth directory stays readable.
+	if data.Provider != "qoder" || data.ID != "qoder-u1" || data.FileName != "qoder-Nick.json" || data.Label != "Nick" {
 		t.Fatalf("auth data = %+v", data)
 	}
 	// The host's refresh machinery reads Metadata only; StorageJSON is opaque.
@@ -43,7 +45,7 @@ func TestToAuthDataToleratesMissingUID(t *testing.T) {
 	// identity instead of panicking; ParseCredential rejects it before it can
 	// reach this path in production.
 	data := ToAuthData(&qoder.Credential{AccessToken: "at"})
-	if data.ID != "qoder-" || data.FileName != "qoder-.json" {
+	if data.ID != "qoder-" || data.FileName != "qoder-account.json" {
 		t.Fatalf("auth data = %+v", data)
 	}
 }
