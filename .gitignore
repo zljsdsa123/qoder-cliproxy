@@ -7,3 +7,6 @@
 __pycache__/
 auths/
 *.auth.json
+
+# Build artifacts
+.build/
