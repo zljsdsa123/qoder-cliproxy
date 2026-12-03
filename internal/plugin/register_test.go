@@ -2,9 +2,9 @@ package plugin
 
 import "testing"
 
-func TestRegistrationRepositoryIsQoderHub(t *testing.T) {
+func TestRegistrationPointsAtPluginRepository(t *testing.T) {
 	r := newRegistration()
-	if r.Metadata.GitHubRepository != "https://github.com/shuishuipingan/qoder2api-hub" {
+	if r.Metadata.GitHubRepository != "https://github.com/zljsdsa123/qoder-cliproxy" {
 		t.Fatalf("GitHubRepository = %q", r.Metadata.GitHubRepository)
 	}
 }

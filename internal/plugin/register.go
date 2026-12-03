@@ -24,7 +24,7 @@ type registration struct {
 func newRegistration() registration {
 	r := registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{
 		Name: qoder.ProviderName, Version: "0.1.0", Author: "zljsdsa123",
-		GitHubRepository: "https://github.com/shuishuipingan/qoder2api-hub",
+		GitHubRepository: "https://github.com/zljsdsa123/qoder-cliproxy",
 	}}
 	r.Capabilities.ModelProvider = true
 	r.Capabilities.AuthProvider = true

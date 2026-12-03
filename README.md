@@ -135,12 +135,23 @@ The script builds the matching macOS `.dylib` or Linux `.so`, installs it to `~/
 ## Build and test
 
 ```sh
-go test ./...
+go test -race ./...
 go vet ./...
 CGO_ENABLED=1 go build -buildmode=c-shared -o qoder.dylib .
 ```
 
 The resulting dynamic library must match the CPA host OS and architecture. The plugin uses the CPA v8 plugin ABI (`CLIProxyAPI/v8` v8.0.78).
+
+## CI and releases
+
+- `.github/workflows/ci.yml` runs on every push to `main` and on pull requests: `gofmt` check, `go vet`,
+  `go test -race`, and a `c-shared` build.
+- `.github/workflows/release.yml` runs on `v*` tags and publishes five platform archives
+  (darwin arm64/amd64, linux amd64/arm64, windows amd64) with SHA-256 files:
+
+  ```sh
+  git tag v0.1.0 && git push origin v0.1.0
+  ```
 
 ## Scope and protocol references
 
