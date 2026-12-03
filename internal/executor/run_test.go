@@ -33,6 +33,42 @@ func TestClientNeedsSSEFrame(t *testing.T) {
 	}
 }
 
+// TestStreamResponseHeadersMatchHostContract guards the wire shape: the host
+// decodes headers into http.Header (map[string][]string) and rejects a plain
+// map[string]string with "cannot unmarshal string into []string".
+func TestStreamResponseHeadersMatchHostContract(t *testing.T) {
+	raw, errMarshal := json.Marshal(streamResponse{Headers: sseHeaders()})
+	if errMarshal != nil {
+		t.Fatal(errMarshal)
+	}
+	var hostSide struct {
+		Headers http.Header `json:"headers"`
+	}
+	if errUnmarshal := json.Unmarshal(raw, &hostSide); errUnmarshal != nil {
+		t.Fatalf("host cannot decode the stream headers: %v (payload=%s)", errUnmarshal, raw)
+	}
+	if got := hostSide.Headers.Get("Content-Type"); got != "text/event-stream" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+}
+
+func TestRewriteChunkModelPinsRequestedModel(t *testing.T) {
+	chunk := []byte(`{"model":"auto","choices":[]}`)
+	if got := string(rewriteChunkModel(chunk, "gfmodel")); got != `{"choices":[],"model":"gfmodel"}` {
+		t.Fatalf("rewritten chunk = %s", got)
+	}
+	// Already correct or unparsable chunks are returned untouched.
+	if got := string(rewriteChunkModel([]byte(`{"model":"gfmodel"}`), "gfmodel")); got != `{"model":"gfmodel"}` {
+		t.Fatalf("unchanged chunk = %s", got)
+	}
+	if got := string(rewriteChunkModel([]byte("not json"), "gfmodel")); got != "not json" {
+		t.Fatalf("invalid chunk = %s", got)
+	}
+	if got := string(rewriteChunkModel(chunk, "")); got != string(chunk) {
+		t.Fatalf("empty model must not rewrite: %s", got)
+	}
+}
+
 func TestFrameChunkRespectsFraming(t *testing.T) {
 	chunk := []byte(`{"choices":[]}`)
 	if got := frameChunk(chunk, false); string(got) != string(chunk) {

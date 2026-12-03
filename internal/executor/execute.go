@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -79,8 +80,11 @@ func systemMessage(text string) []map[string]any {
 	return []map[string]any{{"role": "system", "content": text}}
 }
 
+// streamResponse is the executor.execute_stream reply. Headers must be
+// http.Header (map[string][]string): the host decodes it into that type, and a
+// plain map[string]string fails with "cannot unmarshal string into []string".
 type streamResponse struct {
-	Headers map[string]string               `json:"headers,omitempty"`
+	Headers http.Header                     `json:"headers,omitempty"`
 	Chunks  []pluginapi.ExecutorStreamChunk `json:"chunks,omitempty"`
 }
 
@@ -129,26 +133,26 @@ func run(raw []byte, streaming bool) ([]byte, error) {
 		go func() {
 			defer resp.Body.Close()
 			_, pumpErr := scanStream(resp.Body, func(chunk []byte) error {
-				return hostrpc.StreamEmit(streamID, frameChunk(chunk, needsSSEFrame))
+				return hostrpc.StreamEmit(streamID, frameChunk(rewriteChunkModel(chunk, req.Model), needsSSEFrame))
 			})
 			if pumpErr != nil {
 				hostrpc.StreamEmitError(streamID, streamErrorMessage(pumpErr, cred, req.AuthID))
 			}
 			hostrpc.StreamClose(streamID)
 		}()
-		return wire.OKEnvelope(streamResponse{Headers: map[string]string{"Content-Type": "text/event-stream"}})
+		return wire.OKEnvelope(streamResponse{Headers: sseHeaders()})
 	}
 	defer resp.Body.Close()
 	var chunks []pluginapi.ExecutorStreamChunk
 	folded, err := scanStream(resp.Body, func(chunk []byte) error {
-		chunks = append(chunks, pluginapi.ExecutorStreamChunk{Payload: frameChunk(chunk, needsSSEFrame)})
+		chunks = append(chunks, pluginapi.ExecutorStreamChunk{Payload: frameChunk(rewriteChunkModel(chunk, req.Model), needsSSEFrame)})
 		return nil
 	})
 	if err != nil {
 		return nil, classifyStreamError(err, cred, req.AuthID)
 	}
 	if streaming {
-		return wire.OKEnvelope(streamResponse{Headers: map[string]string{"Content-Type": "text/event-stream"}, Chunks: chunks})
+		return wire.OKEnvelope(streamResponse{Headers: sseHeaders(), Chunks: chunks})
 	}
 	if folded.empty() {
 		return nil, fmt.Errorf("Qoder stream produced no content or tool calls")
@@ -170,6 +174,35 @@ func run(raw []byte, streaming bool) ([]byte, error) {
 		return nil, errMarshal
 	}
 	return wire.OKEnvelope(pluginapi.ExecutorResponse{Payload: payload})
+}
+
+// sseHeaders is the header set every streaming reply carries.
+func sseHeaders() http.Header {
+	return http.Header{"Content-Type": []string{"text/event-stream"}}
+}
+
+// rewriteChunkModel pins the chunk's "model" field to the model the client
+// asked for. The upstream reports its own routing name (e.g. "auto"), which
+// would make every response claim a model the caller never requested.
+func rewriteChunkModel(chunk []byte, model string) []byte {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return chunk
+	}
+	var parsed map[string]any
+	if json.Unmarshal(chunk, &parsed) != nil {
+		return chunk
+	}
+	current, _ := parsed["model"].(string)
+	if current == model {
+		return chunk
+	}
+	parsed["model"] = model
+	rewritten, errMarshal := json.Marshal(parsed)
+	if errMarshal != nil {
+		return chunk
+	}
+	return rewritten
 }
 
 // frameChunk applies the client-facing SSE framing: chat-completions handlers
