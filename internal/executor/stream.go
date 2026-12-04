@@ -83,8 +83,9 @@ func scanStream(resp io.Reader, emit func([]byte) error) (*foldedMessage, error)
 // streamBusinessError is an upstream error reported inside a 200-status SSE
 // frame: Qoder signals quota exhaustion and dead sessions this way.
 type streamBusinessError struct {
-	Code    string
-	Message string
+	Code              string
+	Message           string
+	RetryAfterSeconds int
 }
 
 func (e *streamBusinessError) Error() string {
@@ -101,14 +102,21 @@ func (e *streamBusinessError) Error() string {
 func decodeFrame(data string) ([]byte, error) {
 	var frame upstreamFrame
 	if json.Unmarshal([]byte(data), &frame) == nil && len(frame.Body) > 0 {
-		if frame.StatusCodeValue >= 400 {
-			return nil, wire.NewUpstreamError(frame.StatusCodeValue, "", "Qoder stream status: "+string(frame.Body)).WithRetryable(frame.StatusCodeValue >= 500)
-		}
 		var inner string
 		if json.Unmarshal(frame.Body, &inner) == nil {
 			data = inner
 		} else {
 			data = string(frame.Body)
+		}
+		if frame.StatusCodeValue >= 400 {
+			// Qoder may wrap a retryable business error (e.g. 10605) in an
+			// outer HTTP 403 envelope. Classify the nested business code before
+			// falling back to the transport status, or the host treats a queued
+			// model as a permission failure and won't retry it.
+			if businessErr := decodeBusinessError([]byte(data)); businessErr != nil {
+				return nil, businessErr
+			}
+			return nil, wire.NewUpstreamError(frame.StatusCodeValue, "", "Qoder stream status: "+string(frame.Body)).WithRetryable(frame.StatusCodeValue >= 500)
 		}
 	}
 	if !json.Valid([]byte(data)) {
@@ -140,19 +148,39 @@ func parseBusinessError(payload []byte) *streamBusinessError {
 		Message string          `json:"message"`
 		Msg     string          `json:"msg"`
 	}
-	if json.Unmarshal(payload, &parsed) != nil || len(parsed.Code) == 0 {
+	if json.Unmarshal(payload, &parsed) != nil {
 		return nil
 	}
 	code := strings.TrimSpace(string(parsed.Code))
 	code = strings.Trim(code, `"`)
-	if code == "" || code == "null" || code == "0" {
-		return nil
-	}
 	message := parsed.Message
 	if message == "" {
 		message = parsed.Msg
 	}
-	return &streamBusinessError{Code: code, Message: message}
+
+	// Error envelopes can nest a stringified business error in `message`, for
+	// example outer code 403 -> inner code 10605 (model queueing). Prefer the
+	// actionable inner code over generic wrapper codes.
+	if code == "" || code == "403" || code == "500" || code == "200" {
+		if message != "" {
+			if nested := parseBusinessError([]byte(message)); nested != nil {
+				return nested
+			}
+		}
+		// These are commonly transport-envelope codes, not actionable Qoder
+		// business codes. Let decodeFrame preserve the outer HTTP status.
+		if code == "403" || code == "500" || code == "200" {
+			return nil
+		}
+	}
+	if code == "" || code == "null" || code == "0" {
+		return nil
+	}
+	var details struct {
+		RetryAfterSeconds int `json:"retryAfterSeconds"`
+	}
+	_ = json.Unmarshal([]byte(message), &details)
+	return &streamBusinessError{Code: code, Message: message, RetryAfterSeconds: details.RetryAfterSeconds}
 }
 
 // foldedMessage is the non-streaming chat.completion message built from the

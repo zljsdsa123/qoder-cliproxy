@@ -36,6 +36,10 @@ func prepareBody(payload []byte, model, userType string) ([]byte, error) {
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = 8192
 	}
+	// Rewrite agent-specific system prompt openers before normalization, while
+	// content is still in its original string / parts shape.
+	rewriteAgentSystemPrompts(req.Messages)
+	sanitizeMessages(req.Messages)
 	requestID := qoder.NewID()
 	businessID := qoder.NewID()
 	messages := make([]map[string]any, 0, len(req.Messages))
@@ -112,13 +116,14 @@ func run(raw []byte, streaming bool) ([]byte, error) {
 	if errGate := quota.Gate(cred, req.AuthID, proxy); errGate != nil {
 		return nil, errGate
 	}
-	resp, err := qoder.PostInference(cred, body, proxy)
+	open := func() (*http.Response, error) {
+		return qoder.PostInference(cred, body, proxy)
+	}
+	queueState := &queueRetryState{}
+	queueRuntime := defaultQueueRetryRuntime()
+	resp, err := openInferenceWithQueueRetry(open, queueState, queueRuntime, cred, req.AuthID)
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
-		return nil, quota.Classify(resp.StatusCode, qoder.ErrorBody(resp), cred, req.AuthID)
 	}
 	streamID := ""
 	if streaming {
@@ -131,10 +136,14 @@ func run(raw []byte, streaming bool) ([]byte, error) {
 	needsSSEFrame := clientNeedsSSEFrame(req.Metadata)
 	if streamID != "" {
 		go func() {
-			defer resp.Body.Close()
-			_, pumpErr := scanStream(resp.Body, func(chunk []byte) error {
-				return hostrpc.StreamEmit(streamID, frameChunk(rewriteChunkModel(chunk, req.Model), needsSSEFrame))
-			})
+			emitted := false
+			_, pumpErr := scanWithQueueRetry(resp, open, queueState, queueRuntime, func(chunk []byte) error {
+				errEmit := hostrpc.StreamEmit(streamID, frameChunk(rewriteChunkModel(chunk, req.Model), needsSSEFrame))
+				if errEmit == nil {
+					emitted = true
+				}
+				return errEmit
+			}, func() bool { return emitted }, nil, cred, req.AuthID)
 			if pumpErr != nil {
 				hostrpc.StreamEmitError(streamID, streamErrorMessage(pumpErr, cred, req.AuthID))
 			}
@@ -142,12 +151,11 @@ func run(raw []byte, streaming bool) ([]byte, error) {
 		}()
 		return wire.OKEnvelope(streamResponse{Headers: sseHeaders()})
 	}
-	defer resp.Body.Close()
 	var chunks []pluginapi.ExecutorStreamChunk
-	folded, err := scanStream(resp.Body, func(chunk []byte) error {
+	folded, err := scanWithQueueRetry(resp, open, queueState, queueRuntime, func(chunk []byte) error {
 		chunks = append(chunks, pluginapi.ExecutorStreamChunk{Payload: frameChunk(rewriteChunkModel(chunk, req.Model), needsSSEFrame)})
 		return nil
-	})
+	}, nil, func() { chunks = nil }, cred, req.AuthID)
 	if err != nil {
 		return nil, classifyStreamError(err, cred, req.AuthID)
 	}

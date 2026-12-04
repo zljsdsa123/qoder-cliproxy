@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
@@ -90,9 +91,32 @@ func TestScanStreamErrorsOnEmptyStream(t *testing.T) {
 }
 
 func TestDecodeFrameSurfacesUpstreamErrorStatus(t *testing.T) {
-	_, err := decodeFrame(`{"body":"{\"msg\":\"quota\"}","statusCodeValue":402}`)
-	upstream, ok := err.(*wire.UpstreamError)
-	if !ok || upstream.Status != 402 {
-		t.Fatalf("err = %#v", err)
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{
+		{`{"body":"{\"msg\":\"quota\"}","statusCodeValue":402}`, http.StatusPaymentRequired},
+		{`{"body":"{\"code\":\"403\",\"message\":\"access denied\"}","statusCodeValue":403}`, http.StatusForbidden},
+	} {
+		_, err := decodeFrame(tc.input)
+		upstream, ok := err.(*wire.UpstreamError)
+		if !ok || upstream.Status != tc.want {
+			t.Fatalf("input=%s err = %#v, want status %d", tc.input, err, tc.want)
+		}
+	}
+}
+
+func TestDecodeFrameClassifiesNestedQueuedBusinessError(t *testing.T) {
+	input := `{"body":"{\"code\":\"403\",\"message\":\"{\\\"code\\\":\\\"10605\\\",\\\"message\\\":\\\"{\\\\\\\"isQueued\\\\\\\":true,\\\\\\\"retryAfterSeconds\\\\\\\":30,\\\\\\\"serviceAvailable\\\\\\\":false}\\\"}\"}","statusCodeValue":403}`
+	_, err := decodeFrame(input)
+	business, ok := err.(*streamBusinessError)
+	if !ok || business.Code != "10605" {
+		t.Fatalf("err = %#v, want queued business error 10605", err)
+	}
+
+	classified := classifyStreamError(err, nil, "auth-queued")
+	upstream, ok := classified.(*wire.UpstreamError)
+	if !ok || upstream.Status != http.StatusTooManyRequests || !upstream.Retryable {
+		t.Fatalf("classified error = %#v, want retryable 429", classified)
 	}
 }
